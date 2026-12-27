@@ -69,6 +69,15 @@
   <button id="again" type="button">再走一次</button>
 </div>
 
+<script>
+  // If a file fails to load, say so instead of spinning forever.
+  setTimeout(() => {
+    if (!document.body.classList.contains('ready')) {
+      document.querySelector('#loading').textContent =
+        '載入有點久。請確認網路正常後重新整理；還是不行就換 Safari／Chrome 開。';
+    }
+  }, 30000);
+</script>
 <script type="module">
 import * as THREE from 'three';
 import { Planet, Space, Walker, Traveler, Follow, Picture } from './small-gravity/small-gravity.js';
