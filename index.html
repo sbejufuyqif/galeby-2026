@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Galeby — 繞小星球走一圈</title>
+<!-- Serve this folder (npx serve .) and open / — modules need http, file:// will not work. -->
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<style>
+  :root{
+    --ink:#f2f7ef; --muted:#c3d4c8; --accent:#8fd694; --ice:#dcefe9;
+    --panel:rgba(8,24,32,.62); --line:rgba(220,239,233,.28);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#0c1826;color:var(--ink);
+    font:500 16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+  canvas{display:block;width:100vw;height:100dvh;opacity:0;transition:opacity .6s}
+  .ready canvas{opacity:1}
+  canvas:focus-visible{outline:3px solid #fff;outline-offset:-6px}
+
+  #hud{position:fixed;top:max(12px,env(safe-area-inset-top));left:12px;max-width:min(320px,calc(100vw - 24px));
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:12px 16px;
+    backdrop-filter:blur(8px);pointer-events:none}
+  #hud h1{margin:0;font-size:22px;line-height:1.2;letter-spacing:.01em}
+  #hud h1 .sub{display:block;font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-top:2px}
+  #progress{margin:8px 0 0;font-size:14px;color:var(--ice)}
+  #places{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0;padding:0;list-style:none}
+  #places li{font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted)}
+  #places li.next{border-color:var(--accent);color:var(--ink)}
+  #places li.done{background:var(--accent);border-color:var(--accent);color:#0c2a18;font-weight:700}
+
+  #help{position:fixed;left:50%;transform:translateX(-50%);
+    bottom:max(16px,env(safe-area-inset-bottom));margin:0;width:max-content;max-width:calc(100vw - 32px);
+    text-align:center;font-size:15px;pointer-events:none;
+    text-shadow:0 1px 3px #06101c,0 0 14px #06101c;transition:opacity .8s}
+  #help.gone{opacity:0}
+
+  #loading{position:fixed;inset:0;display:grid;place-items:center;background:#0c1826;
+    font-size:18px;letter-spacing:.04em;transition:opacity .6s}
+  .ready #loading{opacity:0;pointer-events:none}
+
+  #done{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;
+    background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:24px 32px;
+    backdrop-filter:blur(10px);display:none}
+  #done.show{display:block}
+  #done h2{margin:0 0 8px;font-size:26px}
+  #done p{margin:0 0 16px;color:var(--muted)}
+  #done button{min-height:44px;padding:10px 22px;border:0;border-radius:999px;cursor:pointer;
+    background:var(--accent);color:#0c2a18;font:700 16px system-ui,sans-serif}
+  #done button:active{transform:scale(.97)}
+  @media (prefers-reduced-motion:reduce){canvas,#help,#loading{transition:none}}
+</style>
+</head>
+<body>
+<canvas tabindex="0" role="application" aria-label="Galeby，一顆可以繞著走一圈的小星球" aria-describedby="help"></canvas>
+
+<div id="hud" aria-live="polite">
+  <h1>Galeby<span class="sub">繞小星球走一圈</span></h1>
+  <p id="progress">星球生成中…</p>
+  <ul id="places"></ul>
+</div>
+
+<p id="help"></p>
+<div id="loading">Galeby 生成中…</div>
+
+<div id="done" role="dialog" aria-labelledby="done-title">
+  <h2 id="done-title">繞完 Galeby 一圈了</h2>
+  <p>燈塔、風車、大帆船、山頂、海灘和瀑布——<br>整顆星球的每一面，都用走的到了。</p>
+  <button id="again" type="button">再走一次</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { Planet, Space, Walker, Traveler, Follow, Picture } from './small-gravity/small-gravity.js';
+import { Controls } from './small-gravity/examples/controls.js';
+
+const canvas = document.querySelector('canvas');
+const help = document.querySelector('#help');
+const progress = document.querySelector('#progress');
+const placesEl = document.querySelector('#places');
+const doneEl = document.querySelector('#done');
+const phone = matchMedia('(pointer: coarse)').matches;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// The places to find, by their spot names in small-gravity/planet.md.
+// You start in front of the well. Order is only a suggestion: visit
+// them in any order, the feather points
+// at the nearest one you have not reached yet.
+const GOALS = [
+  { spot: 'lighthouse 0', label: '燈塔', reach: 2.4 },
+  { spot: 'windmill 0',   label: '風車',   reach: 2.4 },
+  { spot: 'tallship 0',   label: '大帆船',  reach: 3.0 },
+  { spot: 'summit',       label: '山頂',     reach: 2.4 },
+  { spot: 'beach',        label: '海灘',      reach: 2.4 },
+  { spot: 'waterfall 0',  label: '瀑布',  reach: 2.6 },
+];
+
+let planet, walker, traveler, follow, controls, space, picture, renderer, scene, camera;
+const visited = new Set();
+let chips = new Map();
+
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  renderer.shadowMap.enabled = true;
+  // No tone mapping here: Picture (below) does the finishing, and the
+  // planet's colors are designed to be seen as they are.
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(46, 1, 0.08, 400);
+  picture = new Picture(renderer);
+
+  // Galeby itself, grown from the recipe. It brings its own sunlight.
+  planet = await Planet.load('./small-gravity/planet.json', { quality: phone ? 'low' : 'high' });
+  space = new Space(planet);           // the wave nebula, balloons, birds, dandelion seeds
+  scene.add(planet, space);
+  planet.pace = calm ? 0.25 : 1;
+
+  // Somebody to walk on it. The Walker follows Galeby's own gravity:
+  // "up" is away from the planet's middle, different at every step,
+  // never (0, 1, 0). Ask planet.gravity(point) if you need it yourself.
+  walker = new Walker(planet);
+  traveler = new Traveler(walker, { calm });
+  follow = new Follow(walker, camera, { calm });   // camera stays right side up all the way around
+  controls = new Controls(canvas, follow);
+
+  for (const goal of GOALS) {
+    const spot = planet.spot(goal.spot);
+    goal.at = spot ? new THREE.Vector3(...(spot.front || spot.position)) : null;
+    const li = document.createElement('li');
+    li.textContent = goal.label;
+    placesEl.append(li);
+    chips.set(goal.spot, li);
+  }
+
+  function resize() {
+    renderer.setPixelRatio(Math.min(devicePixelRatio, phone ? 1.5 : 2));
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    camera.fov = camera.aspect < 0.8 ? 58 : 46;
+    camera.updateProjectionMatrix();
+    picture.resize(canvas.width, canvas.height);
+  }
+  addEventListener('resize', resize); resize();
+
+  await planet.ready;
+  document.body.className = 'ready';
+  canvas.focus({ focusVisible: false });
+  help.textContent = phone
+    ? '左邊拖曳走路，右邊拖曳看四周，點一下跳。跟著羽毛走。'
+    : '方向鍵／WASD 走路，空白鍵跳，Shift 跑，拖曳看四周。跟著羽毛走。';
+  updateHud(true);
+
+  document.querySelector('#again').addEventListener('click', () => {
+    visited.clear();
+    doneEl.classList.remove('show');
+    walker.leap(planet, 'start');
+    updateHud(true);
+    canvas.focus({ focusVisible: false });
+  });
+
+  let last = performance.now(), hudAt = 0;
+  renderer.setAnimationLoop((now) => {
+    const seconds = Math.min(0.05, (now - last) / 1000); last = now;
+    const { move, ...how } = controls.read(seconds);
+    traveler.update(seconds, walker.step(seconds, move, { ...how, look: follow.view })); // first the body
+    follow.update(seconds);                                                             // then the camera
+    planet.update(seconds, camera);                                                     // then the world
+    space.update(seconds, camera, { pixel: renderer.getPixelRatio() });
+    picture.render(scene, camera);
+
+    checkGoals();
+    if (now - hudAt > 200) { hudAt = now; updateHud(); }
+    if (help.textContent && now > 14000 && walker.velocity.length() > 1) help.classList.add('gone');
+  });
+
+  window.game = { planet, walker, traveler, follow, camera, renderer, visited }; // to look around in the console
+} catch (error) {
+  console.error(error);
+  document.querySelector('#loading').textContent =
+    'Galeby 生成失敗。請用支援 WebGL 的瀏覽器開啟，並確認網路正常。';
+  progress.textContent = '';
+}
+
+function nearestGoal() {
+  let best = null, bestDist = Infinity;
+  for (const goal of GOALS) {
+    if (!goal.at || visited.has(goal.spot)) continue;
+    const dist = walker.position.distanceTo(goal.at);
+    if (dist < bestDist) { best = goal; bestDist = dist; }
+  }
+  return best ? { goal: best, dist: bestDist } : null;
+}
+
+function checkGoals() {
+  for (const goal of GOALS) {
+    if (!goal.at || visited.has(goal.spot)) continue;
+    if (walker.position.distanceTo(goal.at) <= goal.reach) {
+      visited.add(goal.spot);
+      updateHud(true);
+      if (visited.size === GOALS.length) {
+        traveler.point = null;
+        doneEl.classList.add('show');
+      }
+    }
+  }
+}
+
+function updateHud(force = false) {
+  const next = nearestGoal();
+  // The feather on the traveler's head points at the next place.
+  traveler.point = next ? next.goal.at : null;
+  for (const goal of GOALS) {
+    const chip = chips.get(goal.spot);
+    chip.className = visited.has(goal.spot) ? 'done' : (next && next.goal === goal ? 'next' : '');
+  }
+  progress.textContent = next
+    ? `找到 ${visited.size}／${GOALS.length} 個地方 · ${next.goal.label} 在 ${Math.max(1, Math.round(next.dist))} 公尺外`
+    : `${GOALS.length}／${GOALS.length} 個地方都找到了`;
+}
+</script>
+</body>
+</html>
