@@ -118,7 +118,7 @@ try {
   picture = new Picture(renderer);
 
   // Galeby itself, grown from the recipe. It brings its own sunlight.
-  planet = await Planet.load('./small-gravity/planet.json', { quality: phone ? 'low' : 'high' });
+  planet = await Planet.load('./small-gravity/planet.json', { quality: phone ? 'low' : 'medium' });
   space = new Space(planet);           // the wave nebula, balloons, birds, dandelion seeds
   scene.add(planet, space);
   planet.pace = calm ? 0.25 : 1;
@@ -150,13 +150,17 @@ try {
   }
   addEventListener('resize', resize); resize();
 
-  await planet.ready;
-  document.body.className = 'ready';
-  canvas.focus({ focusVisible: false });
-  help.textContent = phone
-    ? '左邊拖曳走路，右邊拖曳看四周，點一下跳。跟著羽毛走。'
-    : '方向鍵／WASD 走路，空白鍵跳，Shift 跑，拖曳看四周。跟著羽毛走。';
-  updateHud(true);
+  // Start the loop before waiting for the painted surfaces: planet.update()
+  // is what lets the planet finish arriving, and the page stays responsive
+  // (the loading timeout above can still fire) while it does.
+  planet.ready.then(() => {
+    document.body.className = 'ready';
+    canvas.focus({ focusVisible: false });
+    help.textContent = phone
+      ? '左邊拖曳走路，右邊拖曳看四周，點一下跳。跟著羽毛走。'
+      : '方向鍵／WASD 走路，空白鍵跳，Shift 跑，拖曳看四周。跟著羽毛走。';
+    updateHud(true);
+  });
 
   document.querySelector('#again').addEventListener('click', () => {
     visited.clear();
